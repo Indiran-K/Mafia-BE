@@ -2,10 +2,11 @@ import { GameEndReason, Phase, Role } from "../../game/enums/enums";
 import type { NightAction } from "../../game/interfaces/types";
 import type {
   Game,
+  GameParticipant,
   NightAction as NightActionRow,
   Prisma,
 } from "../../generated/prisma/client";
-import type { GameWithParticipants } from "./games.interface";
+import type { GameWithParticipants, ParticipantOwner } from "./games.interface";
 
 // Every function here only reads or writes rows, using the transaction the
 // service hands in. No decisions — the service owns the flow and the rules
@@ -33,6 +34,50 @@ export function findGameWithParticipants(
   return tx.game.findUniqueOrThrow({
     where: { id: gameId },
     include: { participants: true },
+  });
+}
+
+// Just the game row, for flows that don't need every player (the night
+// confirm, 2026-10-24 Q1). Called after the room lock, like the one above.
+export function findGame(
+  tx: Prisma.TransactionClient,
+  gameId: string,
+): Promise<Game> {
+  return tx.game.findUniqueOrThrow({ where: { id: gameId } });
+}
+
+// The requester's row in this game, left or not; the service decides whether
+// it still counts. Only the ids that are set are matched: an empty id would
+// otherwise match every row whose column is also empty (the same guard as
+// participantBelongsTo). No ids at all finds nobody.
+export async function findParticipantByRequester(
+  tx: Prisma.TransactionClient,
+  gameId: string,
+  requester: ParticipantOwner,
+): Promise<GameParticipant | null> {
+  const idMatches: Prisma.GameParticipantWhereInput[] = [];
+  if (requester.guestUserId !== null) {
+    idMatches.push({ guestUserId: requester.guestUserId });
+  }
+  if (requester.userId !== null) {
+    idMatches.push({ userId: requester.userId });
+  }
+  if (idMatches.length === 0) return null;
+
+  return tx.gameParticipant.findFirst({
+    where: { gameId, OR: idMatches },
+  });
+}
+
+// One player by id, but only inside this game: the lookup key is the
+// (gameId, id) pair, so a player from another game isn't found.
+export function findParticipant(
+  tx: Prisma.TransactionClient,
+  gameId: string,
+  participantId: string,
+): Promise<GameParticipant | null> {
+  return tx.gameParticipant.findUnique({
+    where: { gameId_id: { gameId, id: participantId } },
   });
 }
 

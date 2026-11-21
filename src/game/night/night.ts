@@ -1,5 +1,15 @@
-import { NightActionType, PlayerStatus, Role, TargetStatus } from "../enums/enums";
-import type { NightAction, NightOutcome, NightPlayer, Player } from "../interfaces/types";
+import {
+  NightActionType,
+  PlayerStatus,
+  Role,
+  TargetStatus,
+} from "../enums/enums";
+import type {
+  NightAction,
+  NightOutcome,
+  NightPlayer,
+  Player,
+} from "../interfaces/types";
 
 // Which action types each role may confirm at night. Town has none, so town
 // never acts and is never waited for. Every night role may also skip (Q5).
@@ -39,14 +49,17 @@ export function validateNightAction(
   }
 
   if (action.type === NightActionType.SKIP) {
-    return action.targetId === null ? NightActionVerdict.OK : NightActionVerdict.INVALID_TARGET;
+    return action.targetId === null
+      ? NightActionVerdict.OK
+      : NightActionVerdict.INVALID_TARGET;
   }
 
   const target = players.find((player) => player.id === action.targetId);
   if (!target || target.status !== PlayerStatus.ALIVE) {
     return NightActionVerdict.INVALID_TARGET;
   }
-  if (isMafia(actor) && isMafia(target)) return NightActionVerdict.INVALID_TARGET;
+  if (isMafia(actor) && isMafia(target))
+    return NightActionVerdict.INVALID_TARGET; //! need to be remove
   if (actor.role === Role.DETECTIVE && target.id === actor.id) {
     return NightActionVerdict.INVALID_TARGET;
   }
@@ -92,7 +105,10 @@ export function resolveNightActions(
   switch (role) {
     case Role.MAFIA: {
       const livingMafiaIds = players
-        .filter((player) => player.role === Role.MAFIA && player.status === PlayerStatus.ALIVE)
+        .filter(
+          (player) =>
+            player.role === Role.MAFIA && player.status === PlayerStatus.ALIVE,
+        )
         .map((player) => player.id);
       return resolveMafiaActions(players, actions, livingMafiaIds);
     }

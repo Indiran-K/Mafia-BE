@@ -38,3 +38,15 @@ export function isGameIdle(
 export function deadlineAfter(start: Date, lengthInSeconds: number): Date {
   return new Date(start.getTime() + lengthInSeconds * 1000);
 }
+
+// True once a phase's time has run out, so a late action is refused. The
+// deadline moment itself already counts as late (2026-10-24 Q5). A phase
+// with no deadline (null) never runs out. `now` is a parameter so tests can
+// check the exact edge, the same as isGameIdle.
+export function isPastDeadline(
+  phaseEndsAt: Date | null,
+  now: Date = new Date(),
+): boolean {
+  if (phaseEndsAt === null) return false;
+  return now.getTime() >= phaseEndsAt.getTime();
+}

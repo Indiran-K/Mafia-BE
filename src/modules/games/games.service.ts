@@ -9,7 +9,11 @@ import {
   Role,
 } from "../../game/enums/enums";
 import type { NightAction } from "../../game/interfaces/types";
-import { deadlineAfter, isGameIdle } from "../../game/lifecycle/lifecycle";
+import {
+  deadlineAfter,
+  isGameIdle,
+  isPastDeadline,
+} from "../../game/lifecycle/lifecycle";
 import {
   NightActionVerdict,
   isMafia,
@@ -27,8 +31,11 @@ import type {
   SubmitNightActionResult,
 } from "./games.interface";
 import {
+  findGame,
   findGameWithParticipants,
   findNightAction,
+  findParticipant,
+  findParticipantByRequester,
   findRoomIdOfGame,
   insertNightAction,
   markGameAbandoned,
@@ -206,10 +213,10 @@ export async function startNight(gameId: string): Promise<Game> {
   });
 }
 
-// A night confirm (decision record 2026-10-11, Q1–Q6, Q9). Checks run in the
-// agreed Q2 order inside one transaction holding the room lock, so a confirm
-// and the end of the night can never interleave. Reading it top to bottom
-// gives the whole flow. Every failure is thrown as an HttpException.
+// A night confirm (decision records 2026-10-11 Q1–Q6, Q9 and 2026-10-24 Q1,
+// Q2, Q5). Checks run in the agreed order inside one transaction holding the
+// room lock. It only saves the confirm; the controller asks endNight
+// afterwards whether the night is over. Every failure is an HttpException.
 export async function submitNightAction(
   input: SubmitNightActionInput,
 ): Promise<SubmitNightActionResult> {
@@ -224,7 +231,7 @@ export async function submitNightAction(
     const roomId = await findRoomIdOfGame(tx, input.gameId);
     if (!roomId) throw gameNotFoundError();
     if (!(await lockOpenRoomById(tx, roomId))) throw notNightError();
-    const game = await findGameWithParticipants(tx, input.gameId);
+    const game = await findGame(tx, input.gameId);
 
     // 2–3. It is night, and the night the phone means.
     if (game.phase !== Phase.NIGHT) throw notNightError();
@@ -232,14 +239,21 @@ export async function submitNightAction(
       throw new HttpException(HttpStatus.CONFLICT, "That night is over.");
     }
 
+    // The night's time hasn't run out (2026-10-24 Q5).
+    if (isPastDeadline(game.phaseEndsAt)) {
+      throw new HttpException(HttpStatus.CONFLICT, "Time is up.");
+    }
+
     // 4–5. The requester is a dealt-in player still in the game, and alive.
-    const actorRow = game.participants.find(
-      (participant) =>
-        participant.leftAt === null &&
-        participant.role !== null &&
-        participantBelongsTo(participant, requester),
-    );
+    // The repository only finds the row; the service decides who counts
+    // as "in the game" (2026-10-24 Q1).
+    const actorRow = await findParticipantByRequester(tx, game.id, requester);
     if (!actorRow) throw notInGameError();
+
+    const hasLeft = actorRow.leftAt !== null;
+    const wasDealtIn = actorRow.role !== null;
+    if (hasLeft || !wasDealtIn) throw notInGameError();
+
     if (actorRow.status !== PlayerStatus.ALIVE) {
       throw new HttpException(
         HttpStatus.FORBIDDEN,
@@ -248,13 +262,26 @@ export async function submitNightAction(
     }
 
     // 6–8. The pure rules: role fits, target valid, role target rules.
-    const players = playersOnNight(game.participants, game.round); //! need to check why in findGameWithParticipants itself we are not filtering out the players who have left the game.
+    // A confirm involves only the actor and the target, so only their rows
+    // are loaded (2026-10-24 Q1). A skip has no target, and a self-target
+    // is the actor's row. An unknown id or a player from another game isn't
+    // found, so the rule answers "invalid target".
+    // Known gap (Q1): the target's leftAt isn't checked. Harmless today, since
+    // only lobby leavers have it and they have no role.
+    const nightRows = [actorRow];
+    const targetId = input.targetId;
+    if (targetId !== null && targetId !== actorRow.id) {
+      const targetRow = await findParticipant(tx, game.id, targetId);
+      if (targetRow) nightRows.push(targetRow);
+    }
+
+    const players = playersOnNight(nightRows, game.round);
     const action: NightAction = {
       actorId: actorRow.id,
       type: input.type,
       targetId: input.targetId,
     };
-    const verdict = validateNightAction(players, action); //! Why players just need the player who made action and the target player, not all players in the game.
+    const verdict = validateNightAction(players, action);
     if (verdict === NightActionVerdict.ACTION_NOT_ALLOWED) {
       throw new HttpException(HttpStatus.FORBIDDEN, "Your role can't do that.");
     }
@@ -266,15 +293,20 @@ export async function submitNightAction(
     }
 
     // The detective's answer, given straight away (Q15). Roles never change
-    // during a game, so it's safe before the night ends.
-    const target = players.find((player) => player.id === action.targetId); //! need to check why again
+    // during a game, so it's safe before the night ends. The target is
+    // looked up again on purpose (2026-10-24 Q1): the rule returns only a
+    // verdict, which keeps it simple to explain and test.
+    const target = players.find((player) => player.id === action.targetId);
     const detectiveAnswer =
       action.type === NightActionType.INVESTIGATE && target
         ? isMafia(target)
         : null;
 
-    // 9. A confirm is final (Q1): the same one again is a harmless retry,
-    // a different one is refused.
+    // 9. A confirm is final (Q1). Has this player already confirmed tonight?
+    // - No: save this one below (RECORDED).
+    // - Yes, same action and target: the phone sent it twice (say, after a
+    //   network blip). Save nothing and answer OK (ALREADY_RECORDED).
+    // - Yes, a different choice: refuse. A player can't change their mind.
     const earlierConfirm = await findNightAction(
       tx,
       game.id,
@@ -295,14 +327,13 @@ export async function submitNightAction(
         status: SubmitNightActionStatus.ALREADY_RECORDED,
         isMafia: detectiveAnswer,
       };
-    } //! not able to understand this logic
+    }
 
     await insertNightAction(tx, game.id, game.round, action);
     await touchGame(tx, game.id);
     return {
       status: SubmitNightActionStatus.RECORDED,
       isMafia: detectiveAnswer,
-      nightEnded: false,
     };
   });
 }

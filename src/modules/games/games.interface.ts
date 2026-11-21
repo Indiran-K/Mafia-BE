@@ -32,8 +32,9 @@ export interface SubmitNightActionInput {
 }
 
 // isMafia is the detective's answer (Q15), null for every other action.
-// nightEnded tells a later caller (the Socket.io layer) that this confirm
-// was the last one and the day has begun. It isn't sent to the phone.
-export type SubmitNightActionResult =
-  | { status: SubmitNightActionStatus.RECORDED; isMafia: boolean | null; nightEnded: boolean }
-  | { status: SubmitNightActionStatus.ALREADY_RECORDED; isMafia: boolean | null };
+// Whether the night ended isn't here: the controller asks endNight
+// (2026-10-24 Q2).
+export interface SubmitNightActionResult {
+  status: SubmitNightActionStatus;
+  isMafia: boolean | null;
+}
