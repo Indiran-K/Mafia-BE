@@ -3,19 +3,25 @@ import { HttpException } from "../../common/exceptions";
 import { lockOpenRoomById } from "../../db/room-lock";
 import { runInTransaction } from "../../db/transaction";
 import {
+  GameEndReason,
   NightActionType,
   Phase,
   PlayerStatus,
   Role,
+  TargetStatus,
+  Team,
 } from "../../game/enums/enums";
 import type { NightAction } from "../../game/interfaces/types";
 import {
   deadlineAfter,
+  findWinner,
   isGameIdle,
   isPastDeadline,
 } from "../../game/lifecycle/lifecycle";
 import {
   NightActionVerdict,
+  computeNightOutcome,
+  hasEveryNightRoleActed,
   isMafia,
   playersOnNight,
   validateNightAction,
@@ -23,8 +29,14 @@ import {
 import { assignRoles, validateRoleMix } from "../../game/roles/roles";
 import type { Game, GameParticipant } from "../../generated/prisma/client";
 import { findGuestByToken } from "../guests/guests.service";
-import { LobbyExpiry, SubmitNightActionStatus } from "./games.enum";
+import {
+  EndNightMode,
+  EndNightStatus,
+  LobbyExpiry,
+  SubmitNightActionStatus,
+} from "./games.enum";
 import type {
+  EndNightResult,
   ParticipantOwner,
   StartGameInput,
   SubmitNightActionInput,
@@ -34,13 +46,18 @@ import {
   findGame,
   findGameWithParticipants,
   findNightAction,
+  findNightActions,
   findParticipant,
   findParticipantByRequester,
   findRoomIdOfGame,
+  insertGameRound,
   insertNightAction,
+  markDayStarted,
   markGameAbandoned,
+  markGameOver,
   markGameStarted,
   markNightStarted,
+  markParticipantKilled,
   saveParticipantRoles,
   touchGame,
 } from "./games.repository";
@@ -336,4 +353,83 @@ export async function submitNightAction(
       isMafia: detectiveAnswer,
     };
   });
+}
+
+// Ends the night when its mode's rule allows (decision record 2026-10-24
+// Q2–Q5, Q9, Q11, Q15, Q17). Works out the night's outcome, saves it as the
+// GameRound row and returns it, in the same transaction that moves the game
+// to the day, so the day never starts without its night recap. No route:
+// the confirm's controller calls it BY_CONFIRM, and the night timer will
+// call it BY_TIMER. Holding the room lock means a night ends exactly once,
+// even when two calls race. Nothing to do is answered with a status, not
+// thrown (Q12). `now` is a parameter so a test can act as a late timer.
+export async function endNight(
+  gameId: string,
+  mode: EndNightMode,
+  now: Date = new Date(),
+): Promise<EndNightResult> {
+  return runInTransaction(async (tx): Promise<EndNightResult> => {
+    // 1. The game exists, and its room is still open.
+    const roomId = await findRoomIdOfGame(tx, gameId);
+    if (!roomId) throw gameNotFoundError();
+    const roomIsOpen = await lockOpenRoomById(tx, roomId);
+    if (!roomIsOpen) return { status: EndNightStatus.NOT_NIGHT };
+
+    // 2. It is night.
+    const game = await findGameWithParticipants(tx, gameId);
+    if (game.phase !== Phase.NIGHT) return { status: EndNightStatus.NOT_NIGHT };
+
+    // 3. Everyone on tonight, and what they confirmed.
+    const players = playersOnNight(game.participants, game.round);
+    const actions = await findNightActions(tx, game.id, game.round);
+
+    // 4. The mode's own rule says the night may end now. A timer that
+    // fires early can't cut the night short (Q5).
+    const everyoneConfirmed = hasEveryNightRoleActed(players, actions);
+    const timeIsUp = isPastDeadline(game.phaseEndsAt, now);
+    if (mode === EndNightMode.BY_CONFIRM && !everyoneConfirmed) {
+      return { status: EndNightStatus.NOT_ENDED_YET };
+    }
+    if (mode === EndNightMode.BY_TIMER && !timeIsUp) {
+      return { status: EndNightStatus.NOT_ENDED_YET };
+    }
+
+    // 5. The night's outcome. Anyone who didn't confirm counts as a skip,
+    // and nothing is saved for them (Q4).
+    const outcome = computeNightOutcome(players, actions);
+
+    // 6. Save the outcome, and the death if there was one.
+    const gameRound = await insertGameRound(tx, game.id, game.round, outcome);
+    let killedPlayerId: string | null = null;
+    if (outcome.mafiaTargetStatus === TargetStatus.KILLED) {
+      killedPlayerId = outcome.mafiaTargetId;
+      if (killedPlayerId !== null) {
+        await markParticipantKilled(tx, killedPlayerId, game.round);
+      }
+    }
+
+    // 7. The win check, after every night, even one where nobody died (Q11).
+    const playersAfterNight = players.map((player) => {
+      if (player.id !== killedPlayerId) return player;
+      return { ...player, status: PlayerStatus.DEAD };
+    });
+    const winner = findWinner(playersAfterNight);
+
+    // 8. A winner ends the game; otherwise the day begins, with its deadline.
+    if (winner !== null) {
+      await markGameOver(tx, game.id, winner, endReasonForWinner(winner));
+      return { status: EndNightStatus.GAME_OVER, gameRound, winner };
+    }
+    const dayEndsAt = deadlineAfter(now, game.dayLengthInSeconds);
+    await markDayStarted(tx, game.id, dayEndsAt);
+    return { status: EndNightStatus.DAY_STARTED, gameRound };
+  });
+}
+
+// Why the game ended, from who won. A town win can't happen at night, but
+// findWinner is shared with the vote (later), so both teams are mapped here.
+function endReasonForWinner(winner: Team): GameEndReason {
+  return winner === Team.MAFIA
+    ? GameEndReason.MAFIA_MAJORITY
+    : GameEndReason.MAFIA_ELIMINATED;
 }

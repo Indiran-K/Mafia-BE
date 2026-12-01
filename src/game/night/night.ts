@@ -8,7 +8,6 @@ import type {
   NightAction,
   NightOutcome,
   NightPlayer,
-  Player,
 } from "../interfaces/types";
 
 // Which action types each role may confirm at night. Town has none, so town
@@ -98,10 +97,10 @@ export function playersOnNight(
 // Resolves one role's actions for the night and hands back that role's
 // target. Town has no night action, so it never has a target.
 export function resolveNightActions(
-  players: Player[],
+  players: NightPlayer[],
   actions: NightAction[],
   role: Role,
-): Player | undefined {
+): NightPlayer | undefined {
   switch (role) {
     case Role.MAFIA: {
       const livingMafiaIds = players
@@ -127,9 +126,9 @@ export function resolveNightActions(
 // someone by protecting exactly the mafia's target. Takes one object, not
 // three positional players, so a caller can't swap two targets by accident.
 export function combineNightResults(targets: {
-  mafiaTarget: Player | undefined;
-  doctorTarget: Player | undefined;
-  detectiveTarget: Player | undefined;
+  mafiaTarget: NightPlayer | undefined;
+  doctorTarget: NightPlayer | undefined;
+  detectiveTarget: NightPlayer | undefined;
 }): NightOutcome {
   const { mafiaTarget, doctorTarget, detectiveTarget } = targets;
 
@@ -148,10 +147,41 @@ export function combineNightResults(targets: {
     investigation: detectiveTarget
       ? {
           targetId: detectiveTarget.id,
-          isMafia: detectiveTarget.role === Role.MAFIA,
+          isMafia: isMafia(detectiveTarget),
         }
       : null,
   };
+}
+
+// True once every living player with a night action has confirmed, so the
+// night can end before the timer (2026-10-24 Q2). Town and the dead are
+// never waited for. A skip counts as a confirm.
+export function hasEveryNightRoleActed(
+  players: NightPlayer[],
+  actions: Pick<NightAction, "actorId">[],
+): boolean {
+  const confirmedPlayerIds = new Set(actions.map((action) => action.actorId));
+  for (const player of players) {
+    const isAlive = player.status === PlayerStatus.ALIVE;
+    const hasNightAction = ACTIONS_BY_ROLE[player.role].length > 0;
+    const hasConfirmed = confirmedPlayerIds.has(player.id);
+    if (isAlive && hasNightAction && !hasConfirmed) return false;
+  }
+  return true;
+}
+
+// The whole night's outcome from tonight's confirms: each night role's
+// target, combined into one result. A player with no confirm counts as a
+// skip (2026-10-24 Q4), because the resolvers only look at saved confirms.
+export function computeNightOutcome(
+  players: NightPlayer[],
+  actions: NightAction[],
+): NightOutcome {
+  return combineNightResults({
+    mafiaTarget: resolveNightActions(players, actions, Role.MAFIA),
+    doctorTarget: resolveNightActions(players, actions, Role.DOCTOR),
+    detectiveTarget: resolveNightActions(players, actions, Role.DETECTIVE),
+  });
 }
 
 // Mafia only kill when a strict majority of ALL living mafia — not just
@@ -162,10 +192,10 @@ export function combineNightResults(targets: {
 const SILENT_CHOICE = "silent";
 
 function resolveMafiaActions(
-  players: Player[],
+  players: NightPlayer[],
   actions: NightAction[],
   livingMafiaIds: string[],
-): Player | undefined {
+): NightPlayer | undefined {
   // Step 1: figure out each living mafia member's choice. Default everyone
   // to silent first, then apply whatever action they actually submitted.
   // A KILL with no target can't name anyone, so it leaves them silent.
@@ -209,9 +239,9 @@ function resolveMafiaActions(
 // The doctor's protect target, or undefined if they skipped. Whether it
 // actually saved anyone is decided later, against the mafia's target.
 function resolveDoctorActions(
-  players: Player[],
+  players: NightPlayer[],
   actions: NightAction[],
-): Player | undefined {
+): NightPlayer | undefined {
   const protectAction = actions.find(
     (action) => action.type === NightActionType.PROTECT,
   );
@@ -221,9 +251,9 @@ function resolveDoctorActions(
 // The detective's investigate target, or undefined if they skipped. The
 // "is this player mafia?" answer is worked out when the night is combined.
 function resolveDetectiveActions(
-  players: Player[],
+  players: NightPlayer[],
   actions: NightAction[],
-): Player | undefined {
+): NightPlayer | undefined {
   const investigateAction = actions.find(
     (action) => action.type === NightActionType.INVESTIGATE,
   );

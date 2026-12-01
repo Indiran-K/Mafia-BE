@@ -1,13 +1,13 @@
 import type { NextFunction, Request, Response } from "express";
 import { requireGuestToken } from "../../common/auth";
 import { HttpStatus } from "../../common/enums/http-status.enum";
-import { SubmitNightActionStatus } from "./games.enum";
+import { EndNightMode, SubmitNightActionStatus } from "./games.enum";
 import type { GameIdParamsDto, NightActionDto } from "./games.request.dto";
 import {
   GameSummaryResponseDto,
   NightActionResponseDto,
 } from "./games.response.dto";
-import { startGame, submitNightAction } from "./games.service";
+import { endNight, startGame, submitNightAction } from "./games.service";
 
 // "Begin the game". The params were checked by GameIdParamsDto and every
 // failure is thrown by the service, so only the success reply is here. The
@@ -29,6 +29,12 @@ export async function start(req: Request, res: Response, next: NextFunction) {
 // A night confirm. The shape was checked by NightActionDto; every game rule
 // is in the service. A retry of the same confirm gets the same body as the
 // first, with 200 instead of 201.
+//
+// After saving, it asks endNight whether this was the last confirm the night
+// was waiting for (2026-10-24 Q2). That runs for a retry too: if endNight
+// failed after an earlier save, the confirm stays saved and the error
+// middleware sends 500; the phone's retry then gets 200 and runs endNight
+// again, so a quick night still ends before the timer.
 export async function nightAction(
   req: Request,
   res: Response,
@@ -45,6 +51,8 @@ export async function nightAction(
       type,
       targetId,
     });
+    await endNight(gameId, EndNightMode.BY_CONFIRM);
+
     const httpStatus =
       result.status === SubmitNightActionStatus.RECORDED
         ? HttpStatus.CREATED

@@ -1,4 +1,4 @@
-import { ConnectionStatus, PlayerStatus } from "../enums/enums";
+import { ConnectionStatus, PlayerStatus, Role, Team } from "../enums/enums";
 import type { Player } from "../interfaces/types";
 
 /**
@@ -49,4 +49,26 @@ export function isPastDeadline(
 ): boolean {
   if (phaseEndsAt === null) return false;
   return now.getTime() >= phaseEndsAt.getTime();
+}
+
+// The win conditions from CLAUDE.md, in one place so the night end and
+// (later) the vote end can't disagree. Town wins when no mafia are left
+// alive. Mafia win when the living mafia are at least as many as everyone
+// else alive (detective, doctor and town are all on the town team). null
+// while the game goes on. The dead aren't counted.
+export function findWinner(
+  players: { role: Role; status: PlayerStatus }[],
+): Team | null {
+  let livingPlayerCount = 0;
+  let livingMafiaCount = 0;
+  for (const player of players) {
+    if (player.status !== PlayerStatus.ALIVE) continue;
+    livingPlayerCount++;
+    if (player.role === Role.MAFIA) livingMafiaCount++;
+  }
+  const livingTownTeamCount = livingPlayerCount - livingMafiaCount;
+
+  if (livingMafiaCount === 0) return Team.TOWN;
+  if (livingMafiaCount >= livingTownTeamCount) return Team.MAFIA;
+  return null;
 }

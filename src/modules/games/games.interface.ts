@@ -1,6 +1,10 @@
-import type { NightActionType } from "../../game/enums/enums";
-import type { Game, GameParticipant } from "../../generated/prisma/client";
-import type { SubmitNightActionStatus } from "./games.enum";
+import type { NightActionType, Team } from "../../game/enums/enums";
+import type {
+  Game,
+  GameParticipant,
+  GameRound,
+} from "../../generated/prisma/client";
+import type { EndNightStatus, SubmitNightActionStatus } from "./games.enum";
 
 // Who a participant (or a room's creator) is, already resolved by the
 // service. Maps one-to-one onto the two owner columns, so repositories
@@ -38,3 +42,12 @@ export interface SubmitNightActionResult {
   status: SubmitNightActionStatus;
   isMafia: boolean | null;
 }
+
+// What endNight answers. Only an ended night carries its GameRound, and only
+// a finished game carries the winner. Not sent to the phone: it's for the
+// server's own announcement once Socket.io exists.
+export type EndNightResult =
+  | { status: EndNightStatus.NOT_ENDED_YET }
+  | { status: EndNightStatus.NOT_NIGHT }
+  | { status: EndNightStatus.DAY_STARTED; gameRound: GameRound }
+  | { status: EndNightStatus.GAME_OVER; gameRound: GameRound; winner: Team };

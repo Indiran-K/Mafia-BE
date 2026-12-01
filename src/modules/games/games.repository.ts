@@ -1,8 +1,15 @@
-import { GameEndReason, Phase, Role } from "../../game/enums/enums";
-import type { NightAction } from "../../game/interfaces/types";
+import {
+  GameEndReason,
+  Phase,
+  PlayerStatus,
+  Role,
+  Team,
+} from "../../game/enums/enums";
+import type { NightAction, NightOutcome } from "../../game/interfaces/types";
 import type {
   Game,
   GameParticipant,
+  GameRound,
   NightAction as NightActionRow,
   Prisma,
 } from "../../generated/prisma/client";
@@ -180,5 +187,88 @@ export async function touchGame(
   await tx.game.update({
     where: { id: gameId },
     data: { lastActivityAt: new Date() },
+  });
+}
+
+// Every confirm saved for this night, so the night can be worked out.
+// Players who stayed silent have no row (2026-10-24 Q4).
+export function findNightActions(
+  tx: Prisma.TransactionClient,
+  gameId: string,
+  round: number,
+): Promise<NightActionRow[]> {
+  return tx.nightAction.findMany({ where: { gameId, round } });
+}
+
+// Saves the night's outcome as its round row (2026-10-24 Q9, Q13). The
+// detective's target is stored, but not the answer: that's the target's
+// role, which never changes during a game.
+export function insertGameRound(
+  tx: Prisma.TransactionClient,
+  gameId: string,
+  round: number,
+  outcome: NightOutcome,
+): Promise<GameRound> {
+  let detectiveTargetId: string | null = null;
+  if (outcome.investigation !== null) {
+    detectiveTargetId = outcome.investigation.targetId;
+  }
+  return tx.gameRound.create({
+    data: {
+      gameId,
+      round,
+      mafiaTargetId: outcome.mafiaTargetId,
+      mafiaTargetStatus: outcome.mafiaTargetStatus,
+      doctorProtectedId: outcome.doctorProtectedId,
+      detectiveTargetId,
+    },
+  });
+}
+
+// The mafia's kill. diedAtRound records which night it happened, so a
+// later replay of that night still sees the player alive (playersOnNight).
+export async function markParticipantKilled(
+  tx: Prisma.TransactionClient,
+  participantId: string,
+  round: number,
+): Promise<void> {
+  await tx.gameParticipant.update({
+    where: { id: participantId },
+    data: { status: PlayerStatus.DEAD, diedAtRound: round },
+  });
+}
+
+// The day begins, with its deadline. Round stays as it is: day 1 follows
+// night 1. The service works out phaseEndsAt; the repository only writes it.
+export async function markDayStarted(
+  tx: Prisma.TransactionClient,
+  gameId: string,
+  phaseEndsAt: Date,
+): Promise<void> {
+  await tx.game.update({
+    where: { id: gameId },
+    data: { phase: Phase.DAY, phaseEndsAt, lastActivityAt: new Date() },
+  });
+}
+
+// The game is over with a winner. phaseEndsAt is cleared because a finished
+// game has no running phase to time.
+export async function markGameOver(
+  tx: Prisma.TransactionClient,
+  gameId: string,
+  winner: Team,
+  endReason: GameEndReason,
+): Promise<void> {
+  const now = new Date();
+  await tx.game.update({
+    where: { id: gameId },
+    data: {
+      phase: Phase.GAME_OVER,
+      winner,
+      endReason,
+      endedAt: now,
+      phaseEndsAt: null,
+      lastActivityAt: now,
+    },
   });
 }

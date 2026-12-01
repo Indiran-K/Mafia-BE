@@ -17,3 +17,33 @@ export enum SubmitNightActionStatus {
   // The exact same confirm again, e.g. a retry on a bad network (Q1). 200.
   ALREADY_RECORDED = "already_recorded",
 }
+
+/**
+ * What asked endNight to end the night (2026-10-24 Q3, Q15). Each one checks
+ * its own rule, so a call that's too early just answers NOT_YET.
+ */
+export enum EndNightMode {
+  // After every confirm: ends only once every living night role has
+  // confirmed. Town and the dead are never waited for.
+  BY_CONFIRM = "by_confirm",
+  // The night timer: ends only once the deadline has passed, so a timer that
+  // fires early changes nothing.
+  BY_TIMER = "by_timer",
+}
+
+/**
+ * What endNight answers. Returned, not thrown: it runs after a confirm that
+ * is already saved, and a throw would turn that saved confirm into an error
+ * reply (2026-10-24 Q12).
+ */
+export enum EndNightStatus {
+  // The night is still running and can't end yet: someone still has to
+  // confirm, or the timer fired before the deadline.
+  NOT_ENDED_YET = "not_ended_yet",
+  // It isn't night: another request already ended it, or it never started.
+  NOT_NIGHT = "not_night",
+  // The night ended and the day has begun.
+  DAY_STARTED = "day_started",
+  // The night ended and the game is over (2026-10-24 Q11).
+  GAME_OVER = "game_over",
+}
