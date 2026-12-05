@@ -1,7 +1,7 @@
 import { HttpStatus } from "../../common/enums/http-status.enum";
 import { HttpException } from "../../common/exceptions";
 import { lockOpenRoomById } from "../../db/room-lock";
-import { runInTransaction } from "../../db/transaction";
+import { runInTransaction, runReadOnly } from "../../db/transaction";
 import {
   GameEndReason,
   NightActionType,
@@ -11,7 +11,10 @@ import {
   TargetStatus,
   Team,
 } from "../../game/enums/enums";
-import type { NightAction } from "../../game/interfaces/types";
+import type {
+  Investigation,
+  NightAction,
+} from "../../game/interfaces/types";
 import {
   deadlineAfter,
   findWinner,
@@ -27,9 +30,14 @@ import {
   validateNightAction,
 } from "../../game/night/night";
 import { assignRoles, validateRoleMix } from "../../game/roles/roles";
-import type { Game, GameParticipant } from "../../generated/prisma/client";
+import type {
+  Game,
+  GameParticipant,
+  GameRound,
+} from "../../generated/prisma/client";
 import { findGuestByToken } from "../guests/guests.service";
 import {
+  DoctorNightOutcome,
   EndNightMode,
   EndNightStatus,
   LobbyExpiry,
@@ -37,6 +45,8 @@ import {
 } from "./games.enum";
 import type {
   EndNightResult,
+  MyNightResult,
+  MyRole,
   ParticipantOwner,
   StartGameInput,
   SubmitNightActionInput,
@@ -44,7 +54,9 @@ import type {
 } from "./games.interface";
 import {
   findGame,
+  findGameRound,
   findGameWithParticipants,
+  findInvestigations,
   findNightAction,
   findNightActions,
   findParticipant,
@@ -126,6 +138,18 @@ function notInGameError(): HttpException {
     HttpStatus.FORBIDDEN,
     "You aren't playing in this game.",
   );
+}
+
+// 409 when a night's result is asked for before that night has ended (no
+// round row saved yet).
+function nightNotOverError(): HttpException {
+  return new HttpException(HttpStatus.CONFLICT, "That night isn't over yet.");
+}
+
+// 403 for a private read the caller may not see. Generic on purpose: the
+// text doesn't describe the permission rule (2026-10-24 Q18).
+function notAllowedToSeeError(): HttpException {
+  return new HttpException(HttpStatus.FORBIDDEN, "You can't see this.");
 }
 
 // "Begin the game" (decision record 2026-10-03, Q18). Works out who is
@@ -424,6 +448,121 @@ export async function endNight(
     await markDayStarted(tx, game.id, dayEndsAt);
     return { status: EndNightStatus.DAY_STARTED, gameRound };
   });
+}
+
+// The caller's own seat and role (2026-10-24 Q18), so the phone knows which
+// role screens to show. Never anyone else's role. Also the first check of
+// the other reads (Q19), so "who is playing" means the same in all of them.
+// No route yet: chosen when the screens are wired (2026-10-11 Q17).
+export async function getMyRole(
+  gameId: string,
+  guestToken: string,
+): Promise<MyRole> {
+  const guest = await findGuestByToken(guestToken);
+  if (!guest) throw notInGameError();
+  const requester = { guestUserId: guest.id, userId: guest.userId };
+
+  return runReadOnly(async (db): Promise<MyRole> => {
+    const roomId = await findRoomIdOfGame(db, gameId);
+    if (!roomId) throw gameNotFoundError();
+
+    const seat = await findParticipantByRequester(db, gameId, requester);
+    if (seat === null) throw notInGameError();
+    if (seat.leftAt !== null) throw notInGameError(); // left the game
+    if (seat.role === null) throw notInGameError(); // never dealt in (left the lobby before Begin)
+    return { participantId: seat.id, role: seat.role };
+  });
+}
+
+// One finished night as the caller may see it (2026-10-24 Q17, Q18): the
+// public part for every player, plus only the caller's own private part.
+// Read from the night's stored round row. One call for every phone, and the
+// server alone decides what each caller sees.
+export async function getMyNightResult(
+  gameId: string,
+  guestToken: string,
+  round: number,
+): Promise<MyNightResult> {
+  const myRole = await getMyRole(gameId, guestToken);
+
+  return runReadOnly(async (db): Promise<MyNightResult> => {
+    const gameRound = await findGameRound(db, gameId, round);
+    if (!gameRound) throw nightNotOverError();
+
+    // The doctor's part, only for the doctor.
+    let doctorPart: MyNightResult["doctor"] = null;
+    if (myRole.role === Role.DOCTOR) {
+      doctorPart = {
+        protectedPlayerId: gameRound.doctorProtectedId,
+        outcome: doctorOutcomeOf(gameRound),
+      };
+    }
+
+    // The detective's part, only for the detective, and only if they
+    // investigated someone. The answer is the target's role, which never
+    // changes during a game (Q9).
+    let detectivePart: MyNightResult["detective"] = null;
+    const detectiveTargetId = gameRound.detectiveTargetId;
+    if (myRole.role === Role.DETECTIVE && detectiveTargetId !== null) {
+      const targetRow = await findParticipant(db, gameId, detectiveTargetId);
+      if (targetRow) {
+        detectivePart = {
+          targetId: detectiveTargetId,
+          isMafia: isMafia(targetRow),
+        };
+      }
+    }
+
+    return {
+      round: gameRound.round,
+      mafiaTargetId: gameRound.mafiaTargetId,
+      mafiaTargetStatus: gameRound.mafiaTargetStatus,
+      doctor: doctorPart,
+      detective: detectivePart,
+    };
+  });
+}
+
+// Every investigation the detective has made in this game, oldest night
+// first, each with its answer. Read from the NightAction rows, not GameRound,
+// so tonight's answer shows before the night ends, e.g. after a reconnect
+// (2026-10-24 Q13, Q18). A player who isn't the detective gets the generic
+// 403 (Q19).
+export async function getInvestigations(
+  gameId: string,
+  guestToken: string,
+): Promise<Investigation[]> {
+  const myRole = await getMyRole(gameId, guestToken);
+  if (myRole.role !== Role.DETECTIVE) throw notAllowedToSeeError();
+
+  return runReadOnly(async (db): Promise<Investigation[]> => {
+    const investigateRows = await findInvestigations(db, gameId, myRole.participantId);
+    const investigations: Investigation[] = [];
+    for (const row of investigateRows) {
+      // An INVESTIGATE row always has a target (the skip CHECK). This check
+      // is only there so TypeScript knows the target isn't null.
+      if (row.targetId === null || row.target === null) continue;
+      investigations.push({
+        round: row.round,
+        detectiveId: row.actorId,
+        targetId: row.targetId,
+        isMafia: isMafia(row.target),
+      });
+    }
+    return investigations;
+  });
+}
+
+// SAVED only when the doctor protected exactly the player the mafia
+// attacked; every other night is NOT_SAVED (2026-10-24 Q18).
+function doctorOutcomeOf(
+  gameRound: Pick<GameRound, "doctorProtectedId" | "mafiaTargetId">,
+): DoctorNightOutcome {
+  const protectedPlayerId = gameRound.doctorProtectedId;
+  if (protectedPlayerId !== null && protectedPlayerId === gameRound.mafiaTargetId) {
+    return DoctorNightOutcome.SAVED;
+  }
+  return DoctorNightOutcome.NOT_SAVED;
 }
 
 // Why the game ended, from who won. A town win can't happen at night, but

@@ -1,10 +1,19 @@
-import type { NightActionType, Team } from "../../game/enums/enums";
+import type {
+  NightActionType,
+  Role,
+  TargetStatus,
+  Team,
+} from "../../game/enums/enums";
 import type {
   Game,
   GameParticipant,
   GameRound,
 } from "../../generated/prisma/client";
-import type { EndNightStatus, SubmitNightActionStatus } from "./games.enum";
+import type {
+  DoctorNightOutcome,
+  EndNightStatus,
+  SubmitNightActionStatus,
+} from "./games.enum";
 
 // Who a participant (or a room's creator) is, already resolved by the
 // service. Maps one-to-one onto the two owner columns, so repositories
@@ -41,6 +50,35 @@ export interface SubmitNightActionInput {
 export interface SubmitNightActionResult {
   status: SubmitNightActionStatus;
   isMafia: boolean | null;
+}
+
+// The caller's own seat, so the phone knows which role screens to show
+// (2026-10-24 Q18). Never anyone else's role.
+export interface MyRole {
+  participantId: string;
+  role: Role;
+}
+
+// One finished night, as one player may see it (2026-10-24 Q18). The public
+// part goes to every player: who the mafia went after (killed or saved), or
+// null when they attacked no one. The private parts are filled only for
+// their own role, and are null for everyone else, so the phone shows a card
+// when its field isn't null and never has to compare roles. Facts only
+// (flags and ids); the phone turns them into words.
+export interface MyNightResult {
+  round: number;
+  mafiaTargetId: string | null;
+  mafiaTargetStatus: TargetStatus | null;
+  // Only for the doctor. protectedPlayerId is null when they didn't act.
+  doctor: {
+    protectedPlayerId: string | null;
+    outcome: DoctorNightOutcome;
+  } | null;
+  // Only for the detective, and null when they skipped.
+  detective: {
+    targetId: string;
+    isMafia: boolean;
+  } | null;
 }
 
 // What endNight answers. Only an ended night carries its GameRound, and only

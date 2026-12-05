@@ -1,5 +1,6 @@
 import {
   GameEndReason,
+  NightActionType,
   Phase,
   PlayerStatus,
   Role,
@@ -187,6 +188,33 @@ export async function touchGame(
   await tx.game.update({
     where: { id: gameId },
     data: { lastActivityAt: new Date() },
+  });
+}
+
+// A night's stored result, or null while that night is still running (its
+// row is written only when the night ends, 2026-10-24 Q9).
+export function findGameRound(
+  tx: Prisma.TransactionClient,
+  gameId: string,
+  round: number,
+): Promise<GameRound | null> {
+  return tx.gameRound.findUnique({
+    where: { gameId_round: { gameId, round } },
+  });
+}
+
+// The detective's investigations in this game, oldest night first, each with
+// its target's role so the service can give the answer. Reads NightAction,
+// so tonight's investigation is included before the night ends (Q18).
+export function findInvestigations(
+  tx: Prisma.TransactionClient,
+  gameId: string,
+  detectiveId: string,
+) {
+  return tx.nightAction.findMany({
+    where: { gameId, actorId: detectiveId, type: NightActionType.INVESTIGATE },
+    include: { target: { select: { role: true } } },
+    orderBy: { round: "asc" },
   });
 }
 

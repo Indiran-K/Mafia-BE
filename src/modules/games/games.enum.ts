@@ -47,3 +47,15 @@ export enum EndNightStatus {
   // The night ended and the game is over (2026-10-24 Q11).
   GAME_OVER = "game_over",
 }
+
+/**
+ * What the doctor is told about their night (2026-10-24 Q18). Two answers
+ * only, one message each on the phone.
+ */
+export enum DoctorNightOutcome {
+  // They protected the player the mafia attacked.
+  SAVED = "saved",
+  // Anything else: they protected someone the mafia didn't attack, they
+  // didn't act, or the mafia attacked no one.
+  NOT_SAVED = "not_saved",
+}
